@@ -821,3 +821,62 @@
 - PRs #82009, #77785, #77949: suítes validadas localmente e revisões respondidas no GitHub.
 - Status: ✅ TAREFAS CONCLUÍDAS
 
+
+## 2026-11-02 — DeskcommCRM: handoff da InfinitePay para o PC (issue #3870 + skill atualizada)
+
+### InfinitePay — o que está medido, o que falta, e onde continuar
+
+- **O que fiz**: medi por que a InfinitePay "não funciona" no CRM e registrei em issue as duas
+  coisas que estavam juntas e não deviam estar: (a) o **funcionamento** e (b) o **rastro do aviso**.
+  - (a) A InfinitePay **não existe na `main`**: `git grep -il infinitepay` → zero ocorrências. O
+    módulo de cobrança só conhece `PROVEDORES_DE_COBRANCA = ["stripe", "asaas"]`
+    (`lib/cobranca/vocabulario.ts:14`). Ela vive **apenas** no PR `melgarafael/DeskcommCRM#3590`
+    (issue `#3509`), aberto: `lib/pagamentos/vocabulario.ts:22` →
+    `PROVEDORES_DE_RECEBIMENTO = ["infinitepay"]`, mais a rota
+    `app/api/v1/webhooks/pagamento/[provedor]/route.ts` (307 linhas) e o link como dado da conversa.
+    **É o merge desse PR que faz a InfinitePay funcionar** — a issue de diagnóstico não faz.
+  - (b) Abri a **issue #3870** ("gravar o aviso cru ANTES de processar"), a pedido do
+    `@franceschini-lucas` no `#3449`. Corrigi o alvo no meio do caminho: primeiro escrevi contra
+    `webhooks/cobranca`, mas a InfinitePay vive em `webhooks/pagamento`. A medição mostra dois
+    buracos distintos:
+    - `webhooks/cobranca/[provedor]/route.ts`: a coluna `raw_body` de `webhook_events_log` é gravada
+      em todo caminho e **nunca contém o aviso** — assinatura inválida grava `"{}"` (`:80-91`);
+      caminho válido grava `{"id","type"}` sintético em `gravarPonteiro` (`:151-186`); o corpo lido
+      em `:57` é descartado nas duas pontas.
+    - `webhooks/pagamento/[provedor]/route.ts` (branch do #3590): lê o corpo cru em `:131` e **não
+      grava nada** — nem sintético; assinatura inválida (`:156-157`) só faz `logger.warn`. Não
+      existe tabela de avisos de pagamento no branch.
+- **Evidência (comando → saída)**:
+  - `git grep -il infinitepay origin/main` → vazio.
+  - `git show origin/main:lib/cobranca/vocabulario.ts` → `PROVEDORES_DE_COBRANCA = ["stripe","asaas"]`.
+  - `git grep -n "PROVEDORES_DE_RECEBIMENTO" pr3590` → `lib/pagamentos/vocabulario.ts:22`.
+  - `git show pr3590:app/api/v1/webhooks/pagamento/\[provedor\]/route.ts | wc -l` → 307.
+  - `gh pr view 3590 --json state` → `OPEN`; `gh pr view 3590 --json files` → inclui
+    `app/api/v1/webhooks/pagamento/[provedor]/route.ts` e `lib/pagamentos/*`.
+  - Comentários publicados: `#3590` recebeu a correção de escopo (a issue estava apontada para a
+    rota errada) e o `@franceschini-lucas` foi avisado.
+- **Estado do conhecimento (skill)**: `skills/infinitepay-aviso-de-teste/` neste repo estava com a
+  versão **anterior à captura** (ainda dizia "o código não sabe qual modo é o real"). Atualizei com
+  a versão medida em 31/10: o aviso **não vem assinado** (nem cabeçalho, nem campo do corpo —
+  `x-webhook-timestamp` é só data), a prova de origem possível é o segredo na URL (`?t=`, modo
+  `url_token`), o `order_nsu` enviado **não volta** (a chave é o `invoice_slug`), `settled` pode
+  chegar **antes** de `paid`, e o `paid` é o único com `transaction_nsu`/`receipt_url`.
+- **O que falta medir (é isso que vale ir ao PC com a conta)**:
+  1. **reenvio do `paid`** — o provedor reentrega quando recebe erro?
+  2. **401 e 503** — a doc do painel diz que 400 faz reenviar; **5xx nunca foi medido**;
+  3. **receptor lento** — ele desiste e tenta de novo?
+  Isso decide uma escolha de código que hoje é no escuro: **responder 400 ou 5xx** quando a rota
+  falha. Errar significa pagamento recebido sem efeito (200 com falha silenciosa) ou reentrega
+  infinita (5xx).
+- **Status**: medido e publicado; **#3870 aberta e aguardando**; **#3590 bloqueado pelo mantenedor**,
+  não por nós. A parte de pagamento da #3870 só pode ser implementada **depois** que o #3590 entrar
+  (a rota não existe na `main`).
+- **Próximo passo (no PC, com a conta InfinitePay)**:
+  1. ler `skills/infinitepay-aviso-de-teste/SKILL.md` — a captura **já está feita**, não repetir;
+  2. medir os três pontos acima (receptor próprio com resposta 401/503 + contador de tentativas,
+     apontando a `webhook_url` do link para ele);
+  3. publicar o resultado no `#3590` sem segredo (corpo com `[REDACTED]`, só nomes de cabeçalho);
+  4. só depois pegar a #3870, e só a parte de cobrança se o #3590 ainda não tiver entrado.
+- **Arquivos que viajam para o PC**: `skills/infinitepay-aviso-de-teste/SKILL.md` e
+  `skills/infinitepay-aviso-de-teste/scripts/criar-link-infinitepay.sh` (o script é idêntico ao da
+  VPS; o `SKILL.md` foi atualizado nesta entrada).

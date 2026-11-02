@@ -1,6 +1,6 @@
 ---
 name: infinitepay-aviso-de-teste
-description: Use when colhendo um aviso real da InfinitePay para o PR #3590. Prova webhook sem colar segredo.
+description: Use ao lidar com aviso/webhook da InfinitePay.
 version: 1.0.0
 author: webtecnica
 license: MIT
@@ -34,13 +34,65 @@ O mantenedor **bloqueou o PR de propósito** até ver um aviso real:
 > de teste. É o que mostra o formato, o cabeçalho e o identificador que o provedor manda de
 > verdade. Se você tiver conta, um aviso de teste resolve; mostre só a forma, sem colar segredo."
 
-O código (`lib/pagamentos/assinatura.ts`) suporta dois modos e **não sabe qual é o real**:
+O código (`lib/pagamentos/assinatura.ts`) nasceu com dois modos e **sem saber qual é o real**:
 
 - `hmac` — `X-Assinatura: t=<unix>,v1=<hex64>` (padrão Stripe; o provedor assinaria)
-- `token` — `X-Webhook-Token: <segredo>` (token estático; "o que a InfinitePay permite hoje")
+- `token` — `X-Webhook-Token: <segredo>` (token estático)
 
-A doc oficial descreve o **corpo** mas **não documenta cabeçalho de assinatura**. Só o aviso real
-decide. Não invente: sem a captura, não há como escolher o modo com honestidade.
+**A captura já foi feita e a resposta está na seção "Resposta medida" abaixo** — não reabra a
+dúvida `hmac` × `token` por suposição nem reproduza a captura só para confirmar o que já está
+medido. Re-capture apenas se o provedor mudar de comportamento (ex.: passar a assinar) ou se
+aparecer um campo novo no corpo.
+
+## ✅ Resposta medida (aviso real de R$ 1,00 por Pix)
+
+O aviso real **não vem assinado**: nenhum cabeçalho nem campo do corpo traz assinatura, HMAC ou
+token (`x-webhook-timestamp` é só uma data). Forma observada no corpo: `event_type`,
+`invoice_slug`, `invoice_type`, `amount`, `items[]` (`price`/`quantity`/`description`/
+`image_url`/`product_reference`), `order_nsu`.
+
+Três consequências medidas, cada uma derrubou uma suposição do desenho:
+
+1. **Sem assinatura nem token de cabeçalho** ⇒ prova de origem possível é só o segredo na URL
+   que nós configuramos ao criar o link (`?t=<segredo>`). É o que o modo `url_token` faz.
+2. **O `order_nsu` que mandamos não volta** — o provedor manda um UUID dele, diferente do
+   enviado. Usar `order_nsu`/`id` como chave de idempotência dava "id desconhecido": o efeito era
+   nenhum e o pagamento não confirmava. A chave é o **`invoice_slug`** (único campo estável entre
+   `created`, `settled` e `paid`), com `transaction_nsu` só como reserva — ele **só existe no
+   `paid`**.
+3. **`settled` pode chegar ANTES de `paid`** ⇒ `settled` conta como pago e o efeito único é do
+   compare-and-set da confirmação, não da ordem de chegada. Só o `paid` traz `transaction_nsu`,
+   `paid_amount`, `installments`, `capture_method` e `receipt_url` — um schema que exige esses
+   campos recusa o `created`/`settled` legítimos.
+
+**Ao publicar o modo mais fraco, declare o limite no texto do PR:** com o segredo na URL, quem
+souber a URL pode forjar um `paid`. O que contém o dano é o conjunto — segredo de 16+
+caracteres, unicidade de `(org, provedor, external_id)`, compare-and-set na confirmação e
+auditoria de quem confirmou — e `hmac` continua preferido, assumindo sozinho se o provedor passar
+a assinar. FAIL CLOSED segue valendo: HMAC presente e errado NÃO cai para o token, e ausência de
+prova é recusa, nunca aceite.
+
+## O aviso tem DUAS formas: link da API × link do PAINEL
+
+Medido em 31/10/2026 em dois links de R$ 1,00 de cada caminho (o do painel é o campo "URL do Webhook"):
+
+| | link da API (`POST /links`) | link do painel |
+|---|---|---|
+| notifica | sim | sim |
+| `event_type` / `invoice_type` | sempre presentes | **ausentes** |
+| `?t=` da URL volta | sim | sim |
+| ordem dos parâmetros | muda | muda |
+| eventos observados | `created`, `settled`, `paid` | só `paid` |
+
+Consequências para quem consome o aviso — cada uma custou código:
+
+1. **Nunca resolver o evento só pelo campo declarado.** Sem `event_type`, um handler que lê apenas esse campo responde 200 e não marca nada: pagamento recebido, efeito nenhum, e o provedor **não reentrega porque recebeu 200** — falha silenciosa dos dois lados. Infira `paid` apenas por marcador que SÓ existe no `paid` (`transaction_nsu` ou `receipt_url`; `created`/`settled` trazem somente `amount`), registre a inferência no log e mantenha ignorado o corpo sem evento e sem esses marcadores: ausência de informação nunca é prova de pagamento.
+2. **Leia parâmetro da URL por NOME, nunca por posição** — a ordem muda entre os dois caminhos.
+3. **`invoice_slug` é o código da página do Pix, não o código do link**, e só aparece quando o cliente chega na página: não serve para amarrar o aviso a um recebimento. O vínculo tem de vir da URL que nós geramos (segredo + id do recebimento) — é isso que sustenta o modo `url_token`. Corolário de produto: no link do painel o operador cola a URL à mão, então a tela precisa **mostrar a URL pronta** (com segredo e id), senão o aviso chega sem como saber de quem é.
+4. **`paid_amount` pode ser MAIOR que `amount`** (cartão: 1000 pedido / 1010 pago). Conferir valor exige `paid_amount >= amount`; igualdade recusa pagamento legítimo — e quando não se compara valor nenhum, declare isso no PR em vez de deixar implícito.
+5. **`created` chega durante o checkout**, não na criação do link, e não traz dado do cliente: não é prova de nada.
+6. **Releitura (`payment_check`), se um dia entrar:** funcionou **sem** `X-Api-Key` (embora a doc mande enviar), exige `transaction_nsu` (só o `paid` traz) e `success: true` **não** significa pago — o campo que decide é `paid`.
+7. **Código de resposta é contrato de reentrega:** a doc do painel diz que 400 faz o provedor reenviar; reenvio em 5xx não foi medido (`x-webhook-attempt` veio sempre 1). Não troque 5xx por 400 nem o contrário sem medir o reenvio de verdade.
 
 ## Pitfalls medidos (não redescubra)
 
@@ -117,12 +169,14 @@ Se o aviso vier com dado pessoal, tarjar antes.
 ## Onde está o código (para o comentário do PR)
 
 ```
-lib/pagamentos/assinatura.ts      modos hmac x token, fail closed
+lib/pagamentos/assinatura.ts      modos hmac x token x url_token (?t=…), fail closed
 lib/pagamentos/confirmar.ts       o que o aviso faz (fecha negócio pelo caminho do Ganhar)
 app/api/v1/webhooks/pagamento/[provedor]/route.ts   a rota pública
 ```
 
-O PR já está **MERGEABLE** (head `7a1743cab`) — o bloqueio é só a prova, não o diff.
+O bloqueio do mantenedor era a prova, não o diff — **não confie em sha de head escrito em prosa**
+(esta skill já envelheceu assim): leia o estado real com
+`gh pr view <PR> --json state,mergeable,headRefOid`.
 
 ## Uso pelo Hermes com navegador
 
