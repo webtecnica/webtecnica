@@ -880,3 +880,23 @@
 - **Arquivos que viajam para o PC**: `skills/infinitepay-aviso-de-teste/SKILL.md` e
   `skills/infinitepay-aviso-de-teste/scripts/criar-link-infinitepay.sh` (o script é idêntico ao da
   VPS; o `SKILL.md` foi atualizado nesta entrada).
+
+
+## 2026-11-26 — hermes-webui PR #6480 round 2 (scheduler enable/disable)
+
+- O que fiz: entreguei o round 2 da review de 2026-11-23 (CHANGES_REQUESTED sobre `49eb8e0f5`,
+  com `close_due=2026-11-27`): `static/boot.js` ganhou `_setUpdateCheckEnabled(enabled)` no mesmo
+  escopo de boot (desliga limpando interval e detachando o listener de `visibilitychange` com a
+  mesma referência; liga re-armando um de cada; idempotente), o guard de geração passou a rodar
+  antes do latch `disabled` e o POST automático recebeu `timeoutToast:false`. `static/panels.js`
+  aplica o valor CONFIRMADO de `check_for_updates` no autosave e nos dois braços do Save explícito.
+- Evidencia:
+  - Spec nova `tests/test_issue6480_round2_scheduler_controls.py` (8 testes, harness node sobre o
+    codigo real): RED 6F/2P com os blobs pre-fix (2 controles passam nas duas pontas) -> GREEN 8P.
+  - Vizinhos 3 modulos 22P; superficie de 13 arquivos que citam os simbolos 347P/0F.
+  - `node --check` ok nos dois JS; ruff limpo; `git diff --check` vazio.
+  - Push fast-forward `49eb8e0f5..4cc447d46`; comentario no PR
+    https://github.com/nesquena/hermes-webui/pull/6480#issuecomment-7208021811
+- Aprendizado: arvore suja de cron pode ser entrega PRONTA de run interrompido (sem processo vivo,
+  mtime de ~48 min). Medir antes de responder "run em andamento" liberou a fila sem re-despender cota.
+- Status: Concluido e enviado.
